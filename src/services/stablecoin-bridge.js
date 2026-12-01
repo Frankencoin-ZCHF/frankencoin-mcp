@@ -1,0 +1,74 @@
+import { fetchJson } from "../upstream/client.js";
+import { ETH_RPC_FALLBACKS } from "../lib/constants.js";
+import { UpstreamError, ValidationError } from "../lib/errors.js";
+import { getOrLoad } from "../cache.js";
+
+// Canonical Ethereum deployment: Frankencoin exports/address.config.ts.
+// Event signatures: StablecoinBridge V2 ABI. Not a CCIP bridge.
+export const BRIDGE = "0x3e445ff4dddf0ff8ae7458c9746ed80bd664f6c1";
+export const TOPICS = Object.freeze({
+  "0x0f6798a560793a54c3bcfe86a93cde1e73087d944c0ea20544137d4121396885": "Mint",
+  "0xcc16f5dbb4873280815c1ee09dbd06736cffcc184412cf7a71a0fdb75d397ca5": "Burn",
+  "0x1bbf55d483639f8103dc4e035af71a4fbdb16c80be740fa3eef81198acefa094": "Credit",
+  "0x5afeca38b2064c23a692c4cf353015d80ab3ecc417b4f893f372690c11fbd9a6": "Payout",
+});
+const word = /^0x[0-9a-f]{64}$/i;
+const quantity = /^0x[0-9a-f]+$/i;
+const hex = n => "0x" + n.toString(16);
+export function decodeBridgeLog(log) {
+  const event = TOPICS[log?.topics?.[0]?.toLowerCase()];
+  if (!event || log.address?.toLowerCase() !== BRIDGE || log.removed !== false ||
+      log.topics.length !== 2 || !/^0x0{24}[0-9a-f]{40}$/i.test(log.topics[1]) ||
+      !word.test(log.data) || !word.test(log.transactionHash) || !word.test(log.blockHash) ||
+      !quantity.test(log.blockNumber) || !quantity.test(log.logIndex))
+    throw new UpstreamError("eth");
+  const issuance = event === "Mint" || event === "Burn";
+  return { event, address: "0x" + log.topics[1].slice(-40).toLowerCase(),
+    amountRaw: BigInt(log.data).toString(), decimals: issuance ? 18 : 6,
+    asset: issuance ? "ZCHF" : "CHFAU", txHash: log.transactionHash,
+    blockHash: log.blockHash, blockNumber: Number(BigInt(log.blockNumber)),
+    logIndex: Number(BigInt(log.logIndex)) };
+}
+async function rpc(url, method, params) {
+  const r = await fetchJson(url, {source:"eth",timeout:8000,retries:0,method:"POST",
+    headers:{"Content-Type":"application/json"},body:{jsonrpc:"2.0",id:1,method,params}});
+  if (r?.error || r?.result == null) throw new UpstreamError("eth");
+  return r.result;
+}
+export function summarizeBridgeEvents(events) {
+  const sum = kind => events.filter(e=>e.event===kind).reduce((n,e)=>n+BigInt(e.amountRaw),0n);
+  const mint = sum("Mint"), burn = sum("Burn");
+  return {mintedZchfRaw:String(mint),burnedZchfRaw:String(burn),netIssuanceZchfRaw:String(mint-burn),
+    creditedChfauRaw:String(sum("Credit")),paidOutChfauRaw:String(sum("Payout"))};
+}
+export async function stablecoinBridgeActivity({fromBlock,toBlock}) {
+  if (!Number.isSafeInteger(fromBlock) || fromBlock < 0 ||
+      (toBlock !== undefined && (!Number.isSafeInteger(toBlock) || toBlock < fromBlock || toBlock-fromBlock >= 2000)))
+    throw new ValidationError("Use an inclusive block window of at most 2000 blocks");
+  return getOrLoad("stablecoin-bridge:"+fromBlock+":"+toBlock, 15_000, async()=>{
+    for (const url of ETH_RPC_FALLBACKS) {
+      try {
+        const chain=await rpc(url,"eth_chainId",[]);
+        const head=await rpc(url,"eth_getBlockByNumber",["finalized",false]);
+        if(chain!=="0x1" || !quantity.test(head?.number) || !word.test(head?.hash)) throw new UpstreamError("eth");
+        const finalized=Number(BigInt(head.number));
+        if(fromBlock>finalized || (toBlock!==undefined && toBlock>finalized)) throw new ValidationError("Window exceeds finalized Ethereum head");
+        const end=toBlock ?? Math.min(fromBlock+1999,finalized);
+        const logs=await rpc(url,"eth_getLogs",[{address:BRIDGE,fromBlock:hex(fromBlock),toBlock:hex(end),topics:[Object.keys(TOPICS)]}]);
+        if(!Array.isArray(logs)) throw new UpstreamError("eth");
+        const events=logs.map(decodeBridgeLog).sort((a,b)=>a.blockNumber-b.blockNumber||a.logIndex-b.logIndex);
+        const seen=new Set();
+        for(const e of events){
+          const key=e.blockHash+":"+e.logIndex;
+          if(e.blockNumber<fromBlock||e.blockNumber>end||seen.has(key)) throw new UpstreamError("eth");
+          seen.add(key);
+        }
+        return {chainId:1,bridge:BRIDGE,fromBlock,toBlock:end,finalizedBlock:finalized,
+          nextFromBlock:end<finalized?end+1:null,events,totals:summarizeBridgeEvents(events),
+          retrievedAt:new Date().toISOString(),source:"Ethereum finalized eth_getLogs",
+          scope:"Totals cover only the requested block window. Credit and Payout are CHFAU settlement events, not additional ZCHF burns. Address is the event target/holder, not necessarily transaction sender. Block numbers are provided instead of timestamps."};
+      } catch(e){if(e instanceof ValidationError) throw e;}
+    }
+    throw new UpstreamError("eth");
+  });
+}
