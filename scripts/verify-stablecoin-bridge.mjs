@@ -30,8 +30,12 @@ for(let start=deployment;start<=end;start+=2000){
  const page=await stablecoinBridgeActivity({fromBlock:start,toBlock:Math.min(start+1999,end)});
  events.push(...page.events);
  net+=BigInt(page.totals.netIssuanceZchfRaw);
- assert.equal(net,BigInt(page.mintedAtEndRaw),"Issuance mismatch at block "+page.toBlock);
+ if(page.mintedAtEndRaw!==null) assert.equal(net,BigInt(page.mintedAtEndRaw),"Issuance mismatch at block "+page.toBlock);
+ console.log("Scanned",page.toBlock,"events",events.length,"net",String(net));
 }
+const finalMinted=await rpc("eth_call",[{to:BRIDGE,data:"0x4f02c420"},head.number]);
+assert.match(finalMinted,/^0x[0-9a-f]{64}$/i);
+assert.equal(net,BigInt(finalMinted),"Final issuance mismatch");
 const result={deploymentBlock:deployment,finalizedBlock:end,netIssuanceRaw:String(net),eventCount:events.length,events};
 await writeFile("bridge-history.json",JSON.stringify(result,null,2));
 console.log(JSON.stringify({...result,events:undefined}));
