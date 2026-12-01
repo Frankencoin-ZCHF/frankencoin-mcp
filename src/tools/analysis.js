@@ -65,8 +65,9 @@ function define(name, description, fields, handler) {
   };
 }
 export const analysisTools = [
-  define("get_stablecoin_bridge_activity", "Read finalized Ethereum CHFAU/ZCHF bridge Mint, Burn, Credit and Payout events, exact raw amounts and net issuance. Not CCIP. Page forward by nextFromBlock; empty windows are valid. Requires a starting Ethereum block.", {
-    fromBlock: integer(0, Number.MAX_SAFE_INTEGER).describe("Inclusive starting Ethereum block."),
+  define("get_stablecoin_bridge_activity", "Read finalized Ethereum CHFAU/ZCHF bridge Mint, Burn, Credit and Payout events, exact raw amounts and net issuance. Not CCIP. Page forward by nextFromBlock; empty windows are valid. Supply a starting Ethereum block or an inclusive/exclusive Unix-second window.", {
+    ...window,
+    fromBlock: integer(0, Number.MAX_SAFE_INTEGER).optional().describe("Inclusive starting Ethereum block."),
     toBlock: integer(0, Number.MAX_SAFE_INTEGER).optional().describe("Inclusive ending block; max 2000 blocks per request."),
   }, stablecoinBridgeActivity),
   define(
