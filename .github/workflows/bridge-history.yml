@@ -21,7 +21,8 @@ jobs:
       - name: Dependency audit diagnostics and patched lockfile
         run: |
           npm audit fix --package-lock-only --ignore-scripts || true
-          npm audit --json || true
+          npm audit --json
+          node -e 'console.log(JSON.stringify(require("./package-lock.json").packages["node_modules/cross-spawn"]))'
       - uses: actions/upload-artifact@v4
         with:
           name: patched-lockfile
