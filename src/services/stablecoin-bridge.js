@@ -33,9 +33,28 @@ export function decodeBridgeLog(log) {
 async function rpc(url, method, params) {
   let r;
   try { r = await fetchJson(url, {source:"eth",timeout:8000,retries:0,method:"POST",
-    headers:{"Content-Type":"application/json"},body:{jsonrpc:"2.0",id:1,method,params}}); } catch(e) { console.error("[bridge RPC]",new URL(url).hostname,method,e.code ?? "transport"); throw e; }
+    headers:{"Content-Type":"application/json"},body:{jsonrpc:"2.0",id:1,method,params}}); } catch(e) { console.error("[bridge RPC]",new URL(url).hostname,method,e.code ?? "transport",e.upstreamStatus ?? ""); throw e; }
   if (r?.error || r?.result == null) { console.error("[bridge RPC]",new URL(url).hostname,method,Number.isInteger(r?.error?.code)?r.error.code:"missing result"); throw new UpstreamError("eth"); }
   return r.result;
+}
+// Explorer fallback uses bounded block filters and rejects truncated pages.
+async function explorerLogs(start,end,url) {
+  const result=[];
+  for(const topic of Object.keys(TOPICS)){
+    const params=new URLSearchParams({module:"logs",action:"getLogs",fromBlock:String(start),toBlock:String(end),address:BRIDGE,topic0:topic});
+    const reply=await fetchJson("https://eth.blockscout.com/api?"+params,{source:"blockscout",timeout:8000,retries:0});
+    if(reply?.status==="0" && reply.message==="No logs found" && Array.isArray(reply.result) && !reply.result.length) continue;
+    if(reply?.status!=="1" || !Array.isArray(reply.result) || reply.result.length>=1000) throw new UpstreamError("blockscout");
+    for(const row of reply.result){
+      // Verify against the actual transaction receipt, not explorer-supplied amounts.
+      if(!word.test(row.transactionHash)||!quantity.test(row.logIndex)) throw new UpstreamError("blockscout");
+      const receipt=await rpc(url,"eth_getTransactionReceipt",[row.transactionHash]);
+      const match=receipt?.logs?.find(l=>quantity.test(l.logIndex)&&BigInt(l.logIndex)===BigInt(row.logIndex));
+      if(!match || match.topics?.[0]?.toLowerCase()!==topic || match.transactionHash?.toLowerCase()!==row.transactionHash.toLowerCase()) throw new UpstreamError("blockscout");
+      result.push({...match,removed:false});
+    }
+  }
+  return result;
 }
 export function summarizeBridgeEvents(events) {
   const sum = kind => events.filter(e=>e.event===kind).reduce((n,e)=>n+BigInt(e.amountRaw),0n);
@@ -83,7 +102,9 @@ export async function stablecoinBridgeActivity({fromBlock,toBlock,from,to}) {
         const finalized=Number(BigInt(head.number));
         if(fromBlock>finalized || (toBlock!==undefined && toBlock>finalized)) throw new ValidationError("Window exceeds finalized Ethereum head");
         const end=toBlock ?? Math.min(fromBlock+1999,finalized);
-        const logs=await rpc(url,"eth_getLogs",[{address:BRIDGE,fromBlock:hex(fromBlock),toBlock:hex(end),topics:[Object.keys(TOPICS)]}]);
+        let logs;
+        try { logs=await rpc(url,"eth_getLogs",[{address:BRIDGE,fromBlock:hex(fromBlock),toBlock:hex(end),topics:[Object.keys(TOPICS)]}]); }
+        catch { logs=await explorerLogs(fromBlock,end,url); }
         if(!Array.isArray(logs)) throw new UpstreamError("eth");
         const events=logs.map(decodeBridgeLog).sort((a,b)=>a.blockNumber-b.blockNumber||a.logIndex-b.logIndex);
         const seen=new Set();
