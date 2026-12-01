@@ -12,6 +12,7 @@ export const TOPICS = Object.freeze({
   "0x1bbf55d483639f8103dc4e035af71a4fbdb16c80be740fa3eef81198acefa094": "Credit",
   "0x5afeca38b2064c23a692c4cf353015d80ab3ecc417b4f893f372690c11fbd9a6": "Payout",
 });
+const PROVIDERS = [...ETH_RPC_FALLBACKS, "https://eth-mainnet.public.blastapi.io", "https://ethereum.publicnode.com"];
 const word = /^0x[0-9a-f]{64}$/i;
 const quantity = /^0x[0-9a-f]+$/i;
 const hex = n => "0x" + n.toString(16);
@@ -30,9 +31,10 @@ export function decodeBridgeLog(log) {
     logIndex: Number(BigInt(log.logIndex)) };
 }
 async function rpc(url, method, params) {
-  const r = await fetchJson(url, {source:"eth",timeout:8000,retries:0,method:"POST",
-    headers:{"Content-Type":"application/json"},body:{jsonrpc:"2.0",id:1,method,params}});
-  if (r?.error || r?.result == null) throw new UpstreamError("eth");
+  let r;
+  try { r = await fetchJson(url, {source:"eth",timeout:8000,retries:0,method:"POST",
+    headers:{"Content-Type":"application/json"},body:{jsonrpc:"2.0",id:1,method,params}}); } catch(e) { console.error("[bridge RPC]",new URL(url).hostname,method,e.code ?? "transport"); throw e; }
+  if (r?.error || r?.result == null) { console.error("[bridge RPC]",new URL(url).hostname,method,Number.isInteger(r?.error?.code)?r.error.code:"missing result"); throw new UpstreamError("eth"); }
   return r.result;
 }
 export function summarizeBridgeEvents(events) {
@@ -45,7 +47,7 @@ export async function stablecoinBridgeActivity({fromBlock,toBlock,from,to}) {
   if (from !== undefined || to !== undefined) {
     if (fromBlock !== undefined || toBlock !== undefined || from === undefined || to === undefined || from >= to)
       throw new ValidationError("Supply either block bounds or an increasing Unix-second window");
-    for (const url of ETH_RPC_FALLBACKS) {
+    for (const url of PROVIDERS) {
       try {
         if (await rpc(url,"eth_chainId",[]) !== "0x1") throw new UpstreamError("eth");
         const head=await rpc(url,"eth_getBlockByNumber",["finalized",false]);
@@ -65,7 +67,7 @@ export async function stablecoinBridgeActivity({fromBlock,toBlock,from,to}) {
         if(start===stop) return {chainId:1,bridge:BRIDGE,from,to,events:[],totals:summarizeBridgeEvents([]),nextFromBlock:null,source:"Ethereum finalized block timestamps"};
         const page=await stablecoinBridgeActivity({fromBlock:start,toBlock:Math.min(stop-1,start+1999)});
         return {...page,from,to,requestedToBlock:stop-1,nextFromBlock:page.toBlock<stop-1?page.toBlock+1:null};
-      } catch(e){if(e instanceof ValidationError) throw e;}
+      } catch(e){if(e instanceof ValidationError) throw e; console.error("[bridge window]",new URL(url).hostname,e.code ?? e.name); }
     }
     throw new UpstreamError("eth");
   }
@@ -73,7 +75,7 @@ export async function stablecoinBridgeActivity({fromBlock,toBlock,from,to}) {
       (toBlock !== undefined && (!Number.isSafeInteger(toBlock) || toBlock < fromBlock || toBlock-fromBlock >= 2000)))
     throw new ValidationError("Use an inclusive block window of at most 2000 blocks");
   return getOrLoad("stablecoin-bridge:"+fromBlock+":"+toBlock, 15_000, async()=>{
-    for (const url of ETH_RPC_FALLBACKS) {
+    for (const url of PROVIDERS) {
       try {
         const chain=await rpc(url,"eth_chainId",[]);
         const head=await rpc(url,"eth_getBlockByNumber",["finalized",false]);
@@ -102,13 +104,13 @@ export async function stablecoinBridgeActivity({fromBlock,toBlock,from,to}) {
         }
         const endBlock=await rpc(url,"eth_getBlockByNumber",[hex(end),false]);
         if(!word.test(endBlock?.hash)) throw new UpstreamError("eth");
-        const minted=await rpc(url,"eth_call",[{to:BRIDGE,data:"0x4f02c420"},{blockHash:endBlock.hash,requireCanonical:true}]);
-        if(!word.test(minted)) throw new UpstreamError("eth");
-        return {chainId:1,bridge:BRIDGE,fromBlock,toBlock:end,finalizedBlock:finalized,mintedAtEndRaw:BigInt(minted).toString(),endBlockHash:endBlock.hash,
+        let minted=null;
+        try { const value=await rpc(url,"eth_call",[{to:BRIDGE,data:"0x4f02c420"},{blockHash:endBlock.hash,requireCanonical:true}]); if(word.test(value)) minted=BigInt(value).toString(); } catch { /* historical state may require archive access; logs remain usable */ }
+        return {chainId:1,bridge:BRIDGE,fromBlock,toBlock:end,finalizedBlock:finalized,mintedAtEndRaw:minted,endBlockHash:endBlock.hash,
           nextFromBlock:end<finalized?end+1:null,events,totals:summarizeBridgeEvents(events),
           retrievedAt:new Date().toISOString(),source:"Ethereum finalized eth_getLogs",
-          scope:"Totals cover only the requested block window. Credit and Payout are CHFAU settlement events, not additional ZCHF burns. Address is the event target/holder, not necessarily transaction sender. Timestamps are Unix seconds; mintedAtEndRaw is the outstanding issuance at the ending block, not the window net flow."};
-      } catch(e){if(e instanceof ValidationError) throw e;}
+          scope:"Totals cover only the requested block window. Credit and Payout are CHFAU settlement events, not additional ZCHF burns. Address is the event target/holder, not necessarily transaction sender. Timestamps are Unix seconds; mintedAtEndRaw is the outstanding issuance at the ending block, not the window net flow; null means historical state unavailable."};
+      } catch(e){if(e instanceof ValidationError) throw e; console.error("[bridge window]",new URL(url).hostname,e.code ?? e.name); }
     }
     throw new UpstreamError("eth");
   });
