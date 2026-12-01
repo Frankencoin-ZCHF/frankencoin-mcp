@@ -1,3 +1,4 @@
+import { stablecoinBridgeActivity } from "../services/stablecoin-bridge.js";
 import { pools } from "../services/pools.js";
 import { pegHistory, stress } from "../services/monitor.js";
 import { z } from "zod";
@@ -64,6 +65,11 @@ function define(name, description, fields, handler) {
   };
 }
 export const analysisTools = [
+  define("get_stablecoin_bridge_activity", "Read finalized Ethereum CHFAU/ZCHF bridge Mint, Burn, Credit and Payout events, exact raw amounts and net issuance. Not CCIP. Page forward by nextFromBlock; empty windows are valid. Supply a starting Ethereum block or an inclusive/exclusive Unix-second window.", {
+    ...window,
+    fromBlock: integer(0, Number.MAX_SAFE_INTEGER).optional().describe("Inclusive starting Ethereum block."),
+    toBlock: integer(0, Number.MAX_SAFE_INTEGER).optional().describe("Inclusive ending block; max 2000 blocks per request."),
+  }, stablecoinBridgeActivity),
   define(
     "get_token_ledger",
     "Address-only holder concentration, wallet flows and history, cross-chain balances and daily adoption. Amounts are token units. Transfers alone do not establish trades.",

@@ -1,0 +1,35 @@
+name: Bridge history verification
+on:
+  pull_request:
+    paths:
+      - 'src/services/stablecoin-bridge.js'
+      - 'scripts/verify-stablecoin-bridge.mjs'
+      - '.github/workflows/bridge-history.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reconcile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci
+      - name: Dependency audit diagnostics and patched lockfile
+        run: |
+          npm audit fix --package-lock-only --ignore-scripts || true
+          npm audit --json
+          node -e 'console.log(JSON.stringify(require("./package-lock.json").packages["node_modules/cross-spawn"]))'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: patched-lockfile
+          path: package-lock.json
+      - run: node scripts/verify-stablecoin-bridge.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bridge-history
+          path: bridge-history.json
+          if-no-files-found: error
