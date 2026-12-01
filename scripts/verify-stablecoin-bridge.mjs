@@ -15,15 +15,15 @@ const hex=n=>"0x"+n.toString(16);
 assert.equal(await rpc("eth_chainId",[]),"0x1");
 const head=await rpc("eth_getBlockByNumber",["finalized",false]);
 const end=Number(BigInt(head.number));
-let lo=0,hi=end;
-assert.notEqual(await rpc("eth_getCode",[BRIDGE,hex(end)]),"0x");
-while(lo<hi){
- const mid=Math.floor((lo+hi)/2);
- const code=await rpc("eth_getCode",[BRIDGE,hex(mid)]);
- assert.match(code,/^0x[0-9a-f]*$/i);
- if(code==="0x")lo=mid+1;else hi=mid;
-}
-const deployment=lo;
+// Explorer creation transaction avoids historical eth_getCode archive requirements.
+const explorer=await fetch("https://eth.blockscout.com/api/v2/addresses/"+BRIDGE,{signal:AbortSignal.timeout(15000)});
+if(!explorer.ok) throw Error("Explorer creation lookup failed");
+const address=await explorer.json();
+assert.match(address.creation_transaction_hash,/^0x[0-9a-f]{64}$/i);
+const receipt=await rpc("eth_getTransactionReceipt",[address.creation_transaction_hash]);
+assert.equal(receipt.contractAddress?.toLowerCase(),BRIDGE);
+const deployment=Number(BigInt(receipt.blockNumber));
+assert.ok(deployment>0&&deployment<=end);
 const events=[];
 let net=0n;
 for(let start=deployment;start<=end;start+=2000){
