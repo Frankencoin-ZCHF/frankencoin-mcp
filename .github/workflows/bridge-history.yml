@@ -18,8 +18,14 @@ jobs:
         with:
           node-version: '22'
       - run: npm ci
-      - name: Dependency audit diagnostics
-        run: npm audit --json || true
+      - name: Dependency audit diagnostics and patched lockfile
+        run: |
+          npm audit fix --package-lock-only --ignore-scripts || true
+          npm audit --json || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: patched-lockfile
+          path: package-lock.json
       - run: node scripts/verify-stablecoin-bridge.mjs
       - uses: actions/upload-artifact@v4
         with:
