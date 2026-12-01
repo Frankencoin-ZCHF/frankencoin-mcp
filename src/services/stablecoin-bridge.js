@@ -41,7 +41,34 @@ export function summarizeBridgeEvents(events) {
   return {mintedZchfRaw:String(mint),burnedZchfRaw:String(burn),netIssuanceZchfRaw:String(mint-burn),
     creditedChfauRaw:String(sum("Credit")),paidOutChfauRaw:String(sum("Payout"))};
 }
-export async function stablecoinBridgeActivity({fromBlock,toBlock}) {
+export async function stablecoinBridgeActivity({fromBlock,toBlock,from,to}) {
+  if (from !== undefined || to !== undefined) {
+    if (fromBlock !== undefined || toBlock !== undefined || from === undefined || to === undefined || from >= to)
+      throw new ValidationError("Supply either block bounds or an increasing Unix-second window");
+    for (const url of ETH_RPC_FALLBACKS) {
+      try {
+        if (await rpc(url,"eth_chainId",[]) !== "0x1") throw new UpstreamError("eth");
+        const head=await rpc(url,"eth_getBlockByNumber",["finalized",false]);
+        if (!quantity.test(head?.number) || !quantity.test(head?.timestamp)) throw new UpstreamError("eth");
+        if (to > Number(BigInt(head.timestamp))) throw new ValidationError("Time window exceeds finalized head");
+        const lower=async t=>{
+          let lo=0,hi=Number(BigInt(head.number));
+          while(lo<hi){
+            const mid=Math.floor((lo+hi)/2);
+            const b=await rpc(url,"eth_getBlockByNumber",[hex(mid),false]);
+            if(!quantity.test(b?.timestamp)) throw new UpstreamError("eth");
+            if(Number(BigInt(b.timestamp))<t) lo=mid+1; else hi=mid;
+          }
+          return lo;
+        };
+        const [start,stop]=await Promise.all([lower(from),lower(to)]);
+        if(start===stop) return {chainId:1,bridge:BRIDGE,from,to,events:[],totals:summarizeBridgeEvents([]),nextFromBlock:null,source:"Ethereum finalized block timestamps"};
+        const page=await stablecoinBridgeActivity({fromBlock:start,toBlock:Math.min(stop-1,start+1999)});
+        return {...page,from,to,requestedToBlock:stop-1,nextFromBlock:page.toBlock<stop-1?page.toBlock+1:null};
+      } catch(e){if(e instanceof ValidationError) throw e;}
+    }
+    throw new UpstreamError("eth");
+  }
   if (!Number.isSafeInteger(fromBlock) || fromBlock < 0 ||
       (toBlock !== undefined && (!Number.isSafeInteger(toBlock) || toBlock < fromBlock || toBlock-fromBlock >= 2000)))
     throw new ValidationError("Use an inclusive block window of at most 2000 blocks");
@@ -63,10 +90,24 @@ export async function stablecoinBridgeActivity({fromBlock,toBlock}) {
           if(e.blockNumber<fromBlock||e.blockNumber>end||seen.has(key)) throw new UpstreamError("eth");
           seen.add(key);
         }
-        return {chainId:1,bridge:BRIDGE,fromBlock,toBlock:end,finalizedBlock:finalized,
+        const blocks=new Map();
+        // Bound parallelism; every timestamp is checked against the log block hash.
+        for(const e of events){
+          if(!blocks.has(e.blockHash)){
+            const b=await rpc(url,"eth_getBlockByHash",[e.blockHash,false]);
+            if(b?.hash?.toLowerCase()!==e.blockHash.toLowerCase() || !quantity.test(b.timestamp) || Number(BigInt(b.number))!==e.blockNumber) throw new UpstreamError("eth");
+            blocks.set(e.blockHash,Number(BigInt(b.timestamp)));
+          }
+          e.timestamp=blocks.get(e.blockHash);
+        }
+        const endBlock=await rpc(url,"eth_getBlockByNumber",[hex(end),false]);
+        if(!word.test(endBlock?.hash)) throw new UpstreamError("eth");
+        const minted=await rpc(url,"eth_call",[{to:BRIDGE,data:"0x4f02c420"},{blockHash:endBlock.hash,requireCanonical:true}]);
+        if(!word.test(minted)) throw new UpstreamError("eth");
+        return {chainId:1,bridge:BRIDGE,fromBlock,toBlock:end,finalizedBlock:finalized,mintedAtEndRaw:BigInt(minted).toString(),endBlockHash:endBlock.hash,
           nextFromBlock:end<finalized?end+1:null,events,totals:summarizeBridgeEvents(events),
           retrievedAt:new Date().toISOString(),source:"Ethereum finalized eth_getLogs",
-          scope:"Totals cover only the requested block window. Credit and Payout are CHFAU settlement events, not additional ZCHF burns. Address is the event target/holder, not necessarily transaction sender. Block numbers are provided instead of timestamps."};
+          scope:"Totals cover only the requested block window. Credit and Payout are CHFAU settlement events, not additional ZCHF burns. Address is the event target/holder, not necessarily transaction sender. Timestamps are Unix seconds; mintedAtEndRaw is the outstanding issuance at the ending block, not the window net flow."};
       } catch(e){if(e instanceof ValidationError) throw e;}
     }
     throw new UpstreamError("eth");
