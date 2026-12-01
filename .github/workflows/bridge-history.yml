@@ -18,6 +18,8 @@ jobs:
         with:
           node-version: '22'
       - run: npm ci
+      - name: Dependency audit diagnostics
+        run: npm audit --json || true
       - run: node scripts/verify-stablecoin-bridge.mjs
       - uses: actions/upload-artifact@v4
         with:
